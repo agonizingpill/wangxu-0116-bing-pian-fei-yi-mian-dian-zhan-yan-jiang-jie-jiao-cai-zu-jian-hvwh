@@ -10,7 +10,10 @@ def observations(conn,craft,cutoff):
     parse.stamp(cutoff)
     return conn.execute(
         """SELECT s.id,s.excerpt,p.station,s.first_seen,u.received AS sealed,
-                   CASE WHEN u.mark='selected' THEN 1 ELSE 0 END AS label
+                   CASE WHEN COALESCE(
+                       (SELECT d.to_mark FROM decision_corrections d
+                         WHERE d.sighting=s.id AND d.received<?
+                         ORDER BY d.seq DESC LIMIT 1),u.mark)='selected' THEN 1 ELSE 0 END AS label
            FROM sightings s JOIN uses u ON u.sighting=s.id
            JOIN packs p ON p.code=s.pack JOIN stations t ON t.station=p.station
            WHERE t.craft=? AND t.state='finished' AND t.wrap_at<?
@@ -18,7 +21,7 @@ def observations(conn,craft,cutoff):
              AND EXISTS(SELECT 1 FROM station_witness w
                          WHERE w.station=t.station AND w.state='finished' AND w.recorded<?)
            ORDER BY s.id""",
-        (craft,cutoff,cutoff,cutoff,cutoff,cutoff,cutoff),
+        (cutoff,craft,cutoff,cutoff,cutoff,cutoff,cutoff,cutoff),
     ).fetchall()
 
 
@@ -90,31 +93,69 @@ def compare(conn,body,_role):
             "delta_count":len(changes)}
 
 
-def historical_holdout(conn,body,_role):
-    record=frame(conn,body["frame"])
-    split=body["split"]
+def correction_overrides(conn,frame,cutoff=None):
+    """Latest signed mark per sighting in this frame, optionally only receipts known by a cutoff."""
+    bound="AND d.received<=?" if cutoff is not None else ""
+    args=[frame]
+    if cutoff is not None:
+        args.append(cutoff)
+    rows=conn.execute(
+        f"""SELECT d.sighting,d.to_mark FROM decision_corrections d JOIN evidence_rows e
+             ON e.sighting=d.sighting
+             WHERE e.frame=? {bound}
+               AND d.seq=(SELECT max(m.seq) FROM decision_corrections m
+                          WHERE m.sighting=d.sighting {bound})""",
+        args+(args[1:] if cutoff is not None else []),
+    ).fetchall()
+    return {row["sighting"]:row["to_mark"] for row in rows}
+
+
+def numeric_label(row,overrides):
+    mark=overrides.get(row["sighting"])
+    return row["label"] if mark is None else 1 if mark=="selected" else 0
+
+
+def holdout_report(conn,frame_code,split):
+    """Recompute a backtest over the frozen frame with corrections overlaid.
+
+    Training rows trust only signatures (original or corrected) received before the split.
+    Evaluation rows are scored against the latest signed outcome, even if its correction
+    arrived after the split.
+    """
+    record=frame(conn,frame_code)
     parse.stamp(split)
     if split>=record["cutoff"]:
         raise BusinessError("Holdout boundary must precede the frozen cutoff",400)
     rows=conn.execute(
-        "SELECT excerpt,label,shown,sealed FROM evidence_rows WHERE frame=? ORDER BY shown,sighting",
+        "SELECT sighting,excerpt,label,shown,sealed FROM evidence_rows WHERE frame=? ORDER BY shown,sighting",
         (record["code"],),
     ).fetchall()
+    training_view=correction_overrides(conn,record["code"],split)
+    evaluation_view=correction_overrides(conn,record["code"])
     learning=[row for row in rows if row["shown"]<split and row["sealed"]<split]
     evaluation=[row for row in rows if row["shown"]>=split]
-    prior=(sum(row["label"] for row in learning)+1)/(len(learning)+2)
+    prior=(sum(numeric_label(row,training_view) for row in learning)+1)/(len(learning)+2)
     tally={}
     for row in learning:
         count,hit=tally.get(row["excerpt"],(0,0))
-        tally[row["excerpt"]]=(count+1,hit+row["label"])
+        tally[row["excerpt"]]=(count+1,hit+numeric_label(row,training_view))
     predictions=[]
     for row in evaluation:
         count,hit=tally.get(row["excerpt"],(0,0))
         rate=(hit+4*prior)/(count+4)
-        predictions.append({"excerpt":row["excerpt"],"prediction":round(rate,7),
-                            "label":row["label"],"shown":row["shown"]})
+        label=numeric_label(row,evaluation_view)
+        predictions.append({"sighting":row["sighting"],"excerpt":row["excerpt"],"prediction":round(rate,7),
+                            "label":label,"shown":row["shown"]})
     errors=[(row["prediction"]-row["label"])**2 for row in predictions]
     brier=round(sum(errors)/len(errors),7) if errors else None
+    watermark=conn.execute("SELECT max(seq) AS seq FROM decision_corrections").fetchone()["seq"] or 0
     return {"frame":record["code"],"prior":prior,"split":split,"brier":brier,
             "training_rows":len(learning),"test_rows":len(evaluation),
-            "crossing_rows":len(rows)-len(learning)-len(evaluation),"scored":predictions}
+            "crossing_rows":len(rows)-len(learning)-len(evaluation),"scored":predictions,
+            "correction_seq":watermark}
+
+
+def historical_holdout(conn,body,_role):
+    report=holdout_report(conn,body["frame"],body["split"])
+    report.pop("correction_seq")
+    return report

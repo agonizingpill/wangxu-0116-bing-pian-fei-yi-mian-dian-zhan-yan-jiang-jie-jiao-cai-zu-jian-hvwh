@@ -10,7 +10,7 @@
     python3 -m app call pack-issue --role operator --body '{"station":"STATION-OPEN","code":"PACK-LOCAL"}'
     python3 -m app call pack-inspect --role viewer --body '{"pack":"PACK-LOCAL"}'
 
-demo 使用临时数据库，复现一次出包、冻结历史样本、拒绝迟报和接受有效曝光。示例教材、来源和展演均为虚拟记录。正常运行会保留 SQLite WAL 状态。教学台操作见 [教材与现场](docs/bench.md)，数据口径见 [见证与样本](docs/evidence.md)。
+demo 使用临时数据库，复现一次出包、冻结历史样本、拒绝迟报和接受有效曝光。示例教材、来源和展演均为虚拟记录。正常运行会保留 SQLite WAL 状态。教学台操作见 [教材与现场](docs/bench.md)，数据口径见 [见证与样本](docs/evidence.md)，主管补签与版本化回测见 [补签更正与回测发布](docs/backtesting.md)。
 
 ## 服务
 

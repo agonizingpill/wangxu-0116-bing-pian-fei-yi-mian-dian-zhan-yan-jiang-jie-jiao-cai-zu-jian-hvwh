@@ -39,5 +39,14 @@ class BenchCase(TestCase):
                "selected":"2026-12-12T09:06:00Z","received":"2026-12-12T09:07:00Z"}
         return self.call("decision",{**draft,**fields})
 
+    def correct(self,sighting="SEEN-ONE",mark="passed",**fields):
+        draft={"sighting":sighting,"mark":mark,"from_mark":"selected","supervisor":"SUP-LEAD",
+               "signed":"2026-12-12T10:00:00Z","received":"2026-12-12T10:05:00Z",
+               "reason":"Floor review found the excerpt was skipped"}
+        return self.call("decision-correct",{**draft,**fields},"admin")
+
+    def publish(self,code="BACK-MAIN",frame="SAMPLE-ALL",split="2026-12-12T09:09:00Z",**fields):
+        return self.call("backtest-publish",{"code":code,"frame":frame,"split":split,**fields},"admin")
+
     def freeze(self,code="SAMPLE-DAY",cutoff="2026-12-10T00:00:00Z",craft="CRAFT-PLEAT"):
         return self.call("sample-freeze",{"code":code,"craft":craft,"cutoff":cutoff},"admin")

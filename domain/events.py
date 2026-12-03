@@ -4,10 +4,26 @@ from runtime.errors import BusinessError
 
 EXPOSURE_DEADLINE = 300
 SIGNATURE_DEADLINE = 900
+CORRECTION_DEADLINE = 86400
 
 
 def sighting(conn,key):
     return parse.lookup(conn.execute("SELECT * FROM sightings WHERE id=?",(key,)),"floor exposure")
+
+
+def latest_correction(conn,sighting,cutoff=None):
+    query="SELECT * FROM decision_corrections WHERE sighting=?"
+    args=[sighting]
+    if cutoff is not None:
+        query+=" AND received<=?"
+        args.append(cutoff)
+    return conn.execute(query+" ORDER BY seq DESC LIMIT 1",args).fetchone()
+
+
+def effective_mark(conn,row,cutoff=None):
+    """Current signed label for a use row, applying only corrections received by the cutoff."""
+    correction=latest_correction(conn,row["sighting"],cutoff)
+    return correction["to_mark"] if correction is not None else row["mark"]
 
 
 def validate_receipt(occurred,received,limit):
@@ -116,3 +132,49 @@ def audit_station(conn,body,_role):
             last_delay=delay if last_delay is None else max(last_delay,delay)
     return {"station":event["station"],"through":cutoff,"phases":counts,"waiting":waiting,
             "maximum_witness_delay_seconds":last_delay}
+
+
+def correction(conn,body,role):
+    sight=sighting(conn,body["sighting"])
+    use=parse.lookup(conn.execute("SELECT * FROM uses WHERE sighting=?",(sight["id"],)),
+                     "witnessed selection record")
+    for field in ("mark","supervisor","signed","received","reason"):
+        if field not in body:
+            raise BusinessError(f"Correction requires a {field}",400)
+    signed,arrived=body["signed"],body["received"]
+    validate_receipt(signed,arrived,CORRECTION_DEADLINE)
+    if parse.stamp(arrived)<=parse.stamp(use["received"]):
+        raise BusinessError("A supervisor correction can only arrive after the original signature")
+    wanted=body["mark"]
+    if wanted not in ("selected","passed"):
+        raise BusinessError("Expected selected or passed outcome",400)
+    current=effective_mark(conn,use)
+    if wanted==current:
+        raise BusinessError("Correction must change the currently signed outcome")
+    chain=body.get("from_mark",current)
+    if chain not in ("selected","passed"):
+        raise BusinessError("Expected selected or passed outcome",400)
+    if chain!=current:
+        raise BusinessError("Correction chain does not match the latest signed outcome")
+    supervisor=parse.code(body["supervisor"],"supervising floor witness")
+    if supervisor==use["witness"] or supervisor==sight["board"]:
+        raise BusinessError("A correction needs an independent supervisor signature")
+    reason=parse.text(body["reason"],"correction reason")
+    cur=conn.execute(
+        "INSERT INTO decision_corrections(sighting,from_mark,to_mark,supervisor,signed_at,received,reason) "
+        "VALUES(?,?,?,?,?,?,?)",
+        (sight["id"],current,wanted,supervisor,signed,arrived,reason),
+    )
+    row=conn.execute("SELECT * FROM decision_corrections WHERE seq=?",(cur.lastrowid,)).fetchone()
+    return {"correction":row,"sighting":sight["id"],"effective_mark":wanted}
+
+
+def correction_ledger(conn,body,_role):
+    sight=sighting(conn,body["sighting"])
+    use=conn.execute("SELECT * FROM uses WHERE sighting=?",(sight["id"],)).fetchone()
+    entries=conn.execute(
+        "SELECT * FROM decision_corrections WHERE sighting=? ORDER BY seq",(sight["id"],),
+    ).fetchall()
+    return {"sighting":sight["id"],"original_mark":use["mark"] if use else None,
+            "effective_mark":effective_mark(conn,use) if use else None,
+            "corrections":entries}

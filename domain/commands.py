@@ -1,5 +1,5 @@
 """Authorize workshop and field-record commands by job role."""
-from domain import events, manuals, program, samples, variants
+from domain import backtests, events, manuals, program, samples, variants
 
 ALL=("admin","operator","viewer")
 DESK=("admin","operator")
@@ -26,13 +26,20 @@ OPERATIONS={
     "pack-timeline":(events.timeline,DESK),
     "station-receipts":(events.receipts,DESK),
     "station-audit":(events.audit_station,DESK),
+    "decision-correct":(events.correction,ADMIN),
+    "decision-corrections":(events.correction_ledger,DESK),
     "sample-freeze":(samples.freeze,ADMIN),
     "sample-summary":(samples.summary,DESK),
     "sample-page":(samples.page,DESK),
     "sample-compare":(samples.compare,DESK),
     "sample-holdout":(samples.historical_holdout,DESK),
+    "backtest-publish":(backtests.publish,ADMIN),
+    "backtest-fetch":(backtests.fetch,ALL),
+    "backtest-versions":(backtests.versions,ALL),
+    "backtest-stale":(backtests.stale,DESK),
 }
 
 NO_REPLAY={"pack-inspect","station-status","source-ledger","pack-timeline","exposure-status",
            "station-receipts","sample-summary","sample-page","sample-compare",
-           "source-coverage","presenter-free","station-audit","sample-holdout"}
+           "source-coverage","presenter-free","station-audit","sample-holdout",
+           "decision-corrections","backtest-fetch","backtest-versions","backtest-stale"}
